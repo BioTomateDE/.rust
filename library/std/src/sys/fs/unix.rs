@@ -1,5 +1,4 @@
 #![allow(nonstandard_style)]
-#![allow(unsafe_op_in_unsafe_fn)]
 
 #[cfg(test)]
 mod tests;
@@ -168,8 +167,9 @@ cfg_has_statx! {{
             return None;
         }
 
-        let mut buf: libc::statx = mem::zeroed();
-        if let Err(err) = cvt(statx(fd, path, flags, mask, &mut buf)) {
+        // SAFETY: All-zeroes bitpattern is valid for `statx`; it only consists of integers and `Padding`.
+        let mut buf: libc::statx = unsafe { mem::zeroed() };
+        if let Err(err) = cvt(unsafe { statx(fd, path, flags, mask, &mut buf) }) {
             if STATX_SAVED_STATE.load(Ordering::Relaxed) == STATX_STATE::Present as u8 {
                 return Some(Err(err));
             }
@@ -185,7 +185,7 @@ cfg_has_statx! {{
             // See: https://github.com/rust-lang/rust/issues/65662
             //
             // FIXME what about transient conditions like `ENOMEM`?
-            let err2 = cvt(statx(0, ptr::null(), 0, libc::STATX_BASIC_STATS | libc::STATX_BTIME, ptr::null_mut()))
+            let err2 = cvt(unsafe { statx(0, ptr::null(), 0, libc::STATX_BASIC_STATS | libc::STATX_BTIME, ptr::null_mut()) })
                 .err()
                 .and_then(|e| e.raw_os_error());
             if err2 == Some(libc::EFAULT) {
@@ -201,7 +201,8 @@ cfg_has_statx! {{
         }
 
         // We cannot fill `stat64` exhaustively because of private padding fields.
-        let mut stat: stat64 = mem::zeroed();
+        // SAFETY: All-zeroes bitpattern is valid for `statx`; it only consists of integers and `Padding`.
+        let mut stat: stat64 = unsafe { mem::zeroed() };
         // `c_ulong` on gnu-mips, `dev_t` otherwise
         stat.st_dev = libc::makedev(buf.stx_dev_major, buf.stx_dev_minor) as _;
         stat.st_ino = buf.stx_ino as libc::ino64_t;
@@ -1314,7 +1315,7 @@ impl File {
         }
         #[cfg(not(target_vendor = "apple"))]
         unsafe fn os_fsync(fd: c_int) -> c_int {
-            libc::fsync(fd)
+            unsafe { libc::fsync(fd) }
         }
     }
 
@@ -1340,7 +1341,7 @@ impl File {
             target_os = "l4re",
         ))]
         unsafe fn os_datasync(fd: c_int) -> c_int {
-            libc::fdatasync(fd)
+            unsafe { libc::fdatasync(fd) }
         }
         #[cfg(not(any(
             target_os = "android",
@@ -1843,7 +1844,7 @@ impl IntoRawFd for File {
 
 impl FromRawFd for File {
     unsafe fn from_raw_fd(raw_fd: RawFd) -> Self {
-        Self(FromRawFd::from_raw_fd(raw_fd))
+        Self(unsafe { FromRawFd::from_raw_fd(raw_fd) })
     }
 }
 
