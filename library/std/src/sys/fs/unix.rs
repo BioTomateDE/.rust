@@ -955,7 +955,7 @@ impl Iterator for ReadDir {
                         target_os = "openbsd",
                     ))]
                     d_ino: (*entry_ptr).d_fileno,
-                    #[cfg(any(target_os = "nuttx", target_os = "vita",))]
+                    #[cfg(any(target_os = "nuttx", target_os = "vita"))]
                     d_ino: 0,
                     #[cfg(not(any(
                         target_os = "dragonfly",
@@ -1292,7 +1292,7 @@ impl File {
         cfg_has_statx! {
             if let Some(ret) = unsafe { try_statx(
                 fd,
-                c"".as_ptr() as *const c_char,
+                c"".as_ptr(),
                 libc::AT_EMPTY_PATH | libc::AT_STATX_SYNC_AS_STAT,
                 libc::STATX_BASIC_STATS | libc::STATX_BTIME,
             ) } {
@@ -2025,7 +2025,7 @@ pub fn set_perm_nofollow(p: &CStr, perm: FilePermissions) -> io::Result<()> {
     }
 
     // This res value is modified for platforms that support the `fchmodat` syscall.
-    #[allow(unused)]
+    #[allow(unused_assignments)]
     let mut res: Result<(), core::io::Error> = Err(crate::io::ErrorKind::Unsupported.into());
 
     // These platforms support `fchmodat`, so utilize this syscall over `open` + `fchmod`.
@@ -2048,30 +2048,24 @@ pub fn set_perm_nofollow(p: &CStr, perm: FilePermissions) -> io::Result<()> {
         .map(|_| ());
     }
 
-    // If fchmodat fails with `ErrorKind::Unsupported` fallback to using open + fchmod. This is just in case
-    // for older systems like Ubuntu 20.04 where fchmodat fails with EOPNOTSUPP on both regular files and
-    // symlinks when AT_SYMLINK_NOFOLLOW is passed in.
-    match res {
-        Ok(_) => Ok(()),
-        Err(err) => {
-            if err.kind() == crate::io::ErrorKind::Unsupported {
-                match open_and_set_permissions(p, perm) {
-                    Ok(_) => return Ok(()),
-                    Err(e) => {
-                        if e.kind() == crate::io::ErrorKind::FilesystemLoop {
-                            // When open is used with O_NOFOLLOW flag, if the trailing component of
-                            // a path is a symbolic link, it should fail with ELOOP error. Instead of
-                            // returning `FilesystemLoop`, this returns `Unsupported` to keep it consistent
-                            // with what `fchmodat` would return when chmoding a symlink using AT_SYMLINK_NOFOLLOW.
-                            return Err(err);
-                        }
-                        return Err(e);
-                    }
-                }
-            }
-
-            Err(err)
-        }
+    let Err(err) = res else {
+        return Ok(());
+    };
+    if err.kind() != crate::io::ErrorKind::Unsupported {
+        return Err(err);
+    }
+    // fchmodat is unsupported; fall back to open + fchmod.
+    // This is the case for older systems like Ubuntu 20.04 where fchmodat fails with
+    // EOPNOTSUPP on both regular files and symlinks when AT_SYMLINK_NOFOLLOW is passed in.
+    let Err(err2) = open_and_set_permissions(p, perm) else { return Ok(()) };
+    if err2.kind() == crate::io::ErrorKind::FilesystemLoop {
+        // When open is used with O_NOFOLLOW flag, if the trailing component of
+        // a path is a symbolic link, it should fail with ELOOP error. Instead of
+        // returning `FilesystemLoop`, this returns `Unsupported` to keep it consistent
+        // with what `fchmodat` would return when chmoding a symlink using AT_SYMLINK_NOFOLLOW.
+        Err(err)
+    } else {
+        Err(err2)
     }
 }
 
@@ -2496,8 +2490,7 @@ pub fn lchown(path: &Path, uid: u32, gid: u32) -> io::Result<()> {
 }
 
 #[cfg(target_os = "vxworks")]
-pub fn lchown(path: &Path, uid: u32, gid: u32) -> io::Result<()> {
-    let (_, _, _) = (path, uid, gid);
+pub fn lchown(_path: &Path, _uid: u32, _gid: u32) -> io::Result<()> {
     Err(io::const_error!(io::ErrorKind::Unsupported, "lchown not supported by vxworks"))
 }
 
@@ -2507,8 +2500,7 @@ pub fn chroot(dir: &Path) -> io::Result<()> {
 }
 
 #[cfg(target_os = "vxworks")]
-pub fn chroot(dir: &Path) -> io::Result<()> {
-    let _ = dir;
+pub fn chroot(_dir: &Path) -> io::Result<()> {
     Err(io::const_error!(io::ErrorKind::Unsupported, "chroot not supported by vxworks"))
 }
 
@@ -2551,9 +2543,10 @@ mod remove_dir_impl {
 )))]
 mod remove_dir_impl {
     #[cfg(not(all(target_os = "linux", target_env = "gnu")))]
-    use libc::{fdopendir, openat, unlinkat};
+    use libc::openat;
     #[cfg(all(target_os = "linux", target_env = "gnu"))]
-    use libc::{fdopendir, openat64 as openat, unlinkat};
+    use libc::openat64 as openat;
+    use libc::{fdopendir, unlinkat};
 
     use super::{
         AsRawFd, DirEntry, DirStream, FromRawFd, InnerReadDir, IntoRawFd, OwnedFd, RawFd, ReadDir,
@@ -2591,26 +2584,16 @@ mod remove_dir_impl {
         Ok((ReadDir::new(inner), new_parent_fd))
     }
 
-    #[cfg(any(
-        target_os = "solaris",
-        target_os = "illumos",
-        target_os = "haiku",
-        target_os = "vxworks",
-        target_os = "aix",
-    ))]
     fn is_dir(_ent: &DirEntry) -> Option<bool> {
-        None
-    }
-
-    #[cfg(not(any(
-        target_os = "solaris",
-        target_os = "illumos",
-        target_os = "haiku",
-        target_os = "vxworks",
-        target_os = "aix",
-    )))]
-    fn is_dir(ent: &DirEntry) -> Option<bool> {
-        match ent.entry.d_type {
+        #[cfg(any(
+            target_os = "solaris",
+            target_os = "illumos",
+            target_os = "haiku",
+            target_os = "vxworks",
+            target_os = "aix",
+        ))]
+        return None;
+        match _ent.entry.d_type {
             libc::DT_UNKNOWN => None,
             libc::DT_DIR => Some(true),
             _ => Some(false),
