@@ -988,7 +988,7 @@ impl Iterator for ReadDir {
     }
 }
 
-/// Aborts the process if a file descriptor is not open, if debug asserts are enabled
+/// Aborts the process if a file descriptor is not open, if debug asserts are enabled.
 ///
 /// Many IO syscalls can't be fully trusted about EBADF error codes because those
 /// might get bubbled up from a remote FUSE server rather than the file descriptor
@@ -1022,8 +1022,10 @@ impl Drop for DirStream {
             target_os = "rtems",
         )))]
         {
-            let fd = unsafe { libc::dirfd(self.0) };
-            debug_assert_fd_is_open(fd);
+            if core::ub_checks::check_library_ub() {
+                let fd = unsafe { libc::dirfd(self.0) };
+                debug_assert_fd_is_open(fd);
+            }
         }
         let r = unsafe { libc::closedir(self.0) };
         assert!(
